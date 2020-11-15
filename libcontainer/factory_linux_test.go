@@ -38,6 +38,7 @@ func TestFactoryNew(t *testing.T) {
 }
 
 func TestFactoryNewTmpfs(t *testing.T) {
+	t.Skip("DM - skipping privileged test")
 	root := t.TempDir()
 	factory, err := New(root, TmpfsRoot)
 	if err != nil {
@@ -99,6 +100,7 @@ func TestFactoryLoadNotExists(t *testing.T) {
 }
 
 func TestFactoryLoadContainer(t *testing.T) {
+	t.Skip("DM - skipping privileged test")
 	root := t.TempDir()
 	// setup default container config and state for mocking
 	var (
