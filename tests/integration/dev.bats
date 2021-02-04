@@ -73,6 +73,10 @@ function teardown() {
 @test "runc run [device cgroup allow rw char device]" {
 	requires root
 
+	if [[ ! -c /dev/kmsg ]]; then
+		skip "no /dev/kmsg"
+	fi
+
 	update_config ' .linux.resources.devices = [{"allow": false, "access": "rwm"},{"allow": true, "type": "c", "major": 1, "minor": 11, "access": "rw"}]
 			| .linux.devices = [{"path": "/dev/kmsg", "type": "c", "major": 1, "minor": 11}]
 			| .process.args |= ["sh"]
