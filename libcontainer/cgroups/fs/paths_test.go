@@ -10,6 +10,7 @@ import (
 )
 
 func TestInvalidCgroupPath(t *testing.T) {
+	t.Skip("need to mount cgroupfs")
 	if cgroups.IsCgroup2UnifiedMode() {
 		t.Skip("cgroup v2 is not supported")
 	}
@@ -91,6 +92,7 @@ func TestInvalidCgroupPath(t *testing.T) {
 }
 
 func TestTryDefaultCgroupRoot(t *testing.T) {
+	t.Skip("need to mount cgroupfs")
 	res := tryDefaultCgroupRoot()
 	exp := defaultCgroupRoot
 	if cgroups.IsCgroup2UnifiedMode() {
