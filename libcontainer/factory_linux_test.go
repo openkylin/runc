@@ -78,6 +78,7 @@ func TestFactoryNewIntelRdt(t *testing.T) {
 }
 
 func TestFactoryNewTmpfs(t *testing.T) {
+t.Skip("DM - skipping privileged test")
 	root, rerr := newTestRoot()
 	if rerr != nil {
 		t.Fatal(rerr)
