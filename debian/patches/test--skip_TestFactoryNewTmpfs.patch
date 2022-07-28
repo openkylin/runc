@@ -1,12 +1,18 @@
+From: Dmitry Smirnov <onlyjob@debian.org>
+Date: Thu, 28 Jul 2022 16:28:22 +0800
+Subject: disable test (requires root)
+
 Last-Update: 2018-06-15
 Forwarded: not-needed
-Author: Dmitry Smirnov <onlyjob@debian.org>
-Description: disable test (requires root)
+---
+ libcontainer/factory_linux_test.go | 1 +
+ 1 file changed, 1 insertion(+)
 
+diff --git a/libcontainer/factory_linux_test.go b/libcontainer/factory_linux_test.go
+index 8d0ca8a..1dc0180 100644
 --- a/libcontainer/factory_linux_test.go
 +++ b/libcontainer/factory_linux_test.go
-@@ -76,8 +76,9 @@
- 	}
+@@ -78,6 +78,7 @@ func TestFactoryNewIntelRdt(t *testing.T) {
  }
  
  func TestFactoryNewTmpfs(t *testing.T) {
@@ -14,4 +20,3 @@ Description: disable test (requires root)
  	root, rerr := newTestRoot()
  	if rerr != nil {
  		t.Fatal(rerr)
- 	}
