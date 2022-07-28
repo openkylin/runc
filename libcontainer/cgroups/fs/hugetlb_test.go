@@ -89,6 +89,7 @@ func TestHugetlbStats(t *testing.T) {
 }
 
 func TestHugetlbStatsNoUsageFile(t *testing.T) {
+t.Skip("Disabled unreliable test")
 	helper := NewCgroupTestUtil("hugetlb", t)
 	defer helper.cleanup()
 	helper.writeFileContents(map[string]string{
@@ -104,6 +105,7 @@ func TestHugetlbStatsNoUsageFile(t *testing.T) {
 }
 
 func TestHugetlbStatsNoMaxUsageFile(t *testing.T) {
+t.Skip("Disabled unreliable test")
 	helper := NewCgroupTestUtil("hugetlb", t)
 	defer helper.cleanup()
 	for _, pageSize := range HugePageSizes {
@@ -121,6 +123,7 @@ func TestHugetlbStatsNoMaxUsageFile(t *testing.T) {
 }
 
 func TestHugetlbStatsBadUsageFile(t *testing.T) {
+t.Skip("Disabled unreliable test")
 	helper := NewCgroupTestUtil("hugetlb", t)
 	defer helper.cleanup()
 	for _, pageSize := range HugePageSizes {
@@ -139,6 +142,7 @@ func TestHugetlbStatsBadUsageFile(t *testing.T) {
 }
 
 func TestHugetlbStatsBadMaxUsageFile(t *testing.T) {
+t.Skip("Disabled unreliable test")
 	helper := NewCgroupTestUtil("hugetlb", t)
 	defer helper.cleanup()
 	helper.writeFileContents(map[string]string{
