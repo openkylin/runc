@@ -1,8 +1,14 @@
 package integration
 
 import (
-	"github.com/opencontainers/runc/libcontainer/configs"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
 
+	"github.com/opencontainers/runc/libcontainer/configs"
+	"github.com/opencontainers/runc/libcontainer/devices"
+	"github.com/opencontainers/runc/libcontainer/specconv"
 	"golang.org/x/sys/unix"
 )
 
@@ -15,14 +21,27 @@ var standardEnvironment = []string{
 
 const defaultMountFlags = unix.MS_NOEXEC | unix.MS_NOSUID | unix.MS_NODEV
 
-// newTemplateConfig returns a base template for running a container
+type tParam struct {
+	userns  bool
+	systemd bool
+}
+
+// newTemplateConfig returns a base template for running a container.
 //
-// it uses a network strategy of just setting a loopback interface
-// and the default setup for devices
-func newTemplateConfig(rootfs string) *configs.Config {
-	allowAllDevices := false
-	return &configs.Config{
-		Rootfs: rootfs,
+// It uses a network strategy of just setting a loopback interface
+// and the default setup for devices.
+//
+// If p is nil, a default container is created.
+func newTemplateConfig(t *testing.T, p *tParam) *configs.Config {
+	var allowedDevices []*devices.Rule
+	for _, device := range specconv.AllowedDevices {
+		allowedDevices = append(allowedDevices, &device.Rule)
+	}
+	if p == nil {
+		p = &tParam{}
+	}
+	config := &configs.Config{
+		Rootfs: newRootfs(t),
 		Capabilities: &configs.Capabilities{
 			Bounding: []string{
 				"CAP_CHOWN",
@@ -113,11 +132,10 @@ func newTemplateConfig(rootfs string) *configs.Config {
 			{Type: configs.NEWNET},
 		}),
 		Cgroups: &configs.Cgroup{
-			Path: "integration/test",
+			Systemd: p.systemd,
 			Resources: &configs.Resources{
 				MemorySwappiness: nil,
-				AllowAllDevices:  &allowAllDevices,
-				AllowedDevices:   configs.DefaultAllowedDevices,
+				Devices:          allowedDevices,
 			},
 		},
 		MaskPaths: []string{
@@ -127,7 +145,7 @@ func newTemplateConfig(rootfs string) *configs.Config {
 		ReadonlyPaths: []string{
 			"/proc/sys", "/proc/sysrq-trigger", "/proc/irq", "/proc/bus",
 		},
-		Devices:  configs.DefaultAutoCreatedDevices,
+		Devices:  specconv.AllowedDevices,
 		Hostname: "integration",
 		Mounts: []*configs.Mount{
 			{
@@ -188,4 +206,27 @@ func newTemplateConfig(rootfs string) *configs.Config {
 			},
 		},
 	}
+
+	if p.userns {
+		config.UidMappings = []configs.IDMap{{HostID: 0, ContainerID: 0, Size: 1000}}
+		config.GidMappings = []configs.IDMap{{HostID: 0, ContainerID: 0, Size: 1000}}
+		config.Namespaces = append(config.Namespaces, configs.Namespace{Type: configs.NEWUSER})
+	} else {
+		config.Mounts = append(config.Mounts, &configs.Mount{
+			Destination: "/sys/fs/cgroup",
+			Device:      "cgroup",
+			Flags:       defaultMountFlags | unix.MS_RDONLY,
+		})
+	}
+
+	if p.systemd {
+		id := strconv.FormatInt(-int64(time.Now().Nanosecond()), 36)
+		config.Cgroups.Name = strings.ReplaceAll(t.Name(), "/", "_") + id
+		config.Cgroups.Parent = "system.slice"
+		config.Cgroups.ScopePrefix = "runc-test"
+	} else {
+		config.Cgroups.Path = "/test/integration"
+	}
+
+	return config
 }
