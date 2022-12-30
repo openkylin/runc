@@ -1,160 +1,166 @@
 package logs
 
 import (
-	"errors"
-	"io/ioutil"
+	"bytes"
+	"io"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sirupsen/logrus"
 )
 
+const msgErr = `"level":"error"`
+
 func TestLoggingToFile(t *testing.T) {
-	logW, logFile, _ := runLogForwarding(t)
-	defer os.Remove(logFile)
-	defer logW.Close()
+	l := runLogForwarding(t)
 
-	logToLogWriter(t, logW, `{"level": "info","msg":"kitten"}`)
-
-	logFileContent := waitForLogContent(t, logFile)
-	if !strings.Contains(string(logFileContent), "kitten") {
-		t.Fatalf("%s does not contain kitten", string(logFileContent))
-	}
+	msg := `"level":"info","msg":"kitten"`
+	logToLogWriter(t, l, msg)
+	finish(t, l)
+	check(t, l, msg, msgErr)
 }
 
 func TestLogForwardingDoesNotStopOnJsonDecodeErr(t *testing.T) {
-	logW, logFile, _ := runLogForwarding(t)
-	defer os.Remove(logFile)
-	defer logW.Close()
+	l := runLogForwarding(t)
 
-	logToLogWriter(t, logW, "invalid-json-with-kitten")
+	logToLogWriter(t, l, `"invalid-json-with-kitten"`)
+	checkWait(t, l, msgErr, "")
 
-	logFileContent := waitForLogContent(t, logFile)
-	if !strings.Contains(string(logFileContent), "failed to decode") {
-		t.Fatalf("%q does not contain decoding error", string(logFileContent))
-	}
+	truncateLogFile(t, l.file)
 
-	truncateLogFile(t, logFile)
-
-	logToLogWriter(t, logW, `{"level": "info","msg":"puppy"}`)
-
-	logFileContent = waitForLogContent(t, logFile)
-	if !strings.Contains(string(logFileContent), "puppy") {
-		t.Fatalf("%s does not contain puppy", string(logFileContent))
-	}
+	msg := `"level":"info","msg":"puppy"`
+	logToLogWriter(t, l, msg)
+	finish(t, l)
+	check(t, l, msg, msgErr)
 }
 
 func TestLogForwardingDoesNotStopOnLogLevelParsingErr(t *testing.T) {
-	logW, logFile, _ := runLogForwarding(t)
-	defer os.Remove(logFile)
-	defer logW.Close()
+	l := runLogForwarding(t)
 
-	logToLogWriter(t, logW, `{"level": "alert","msg":"puppy"}`)
+	msg := `"level":"alert","msg":"puppy"`
+	logToLogWriter(t, l, msg)
+	checkWait(t, l, msgErr, msg)
 
-	logFileContent := waitForLogContent(t, logFile)
-	if !strings.Contains(string(logFileContent), "failed to parse log level") {
-		t.Fatalf("%q does not contain log level parsing error", string(logFileContent))
-	}
+	truncateLogFile(t, l.file)
 
-	truncateLogFile(t, logFile)
-
-	logToLogWriter(t, logW, `{"level": "info","msg":"puppy"}`)
-
-	logFileContent = waitForLogContent(t, logFile)
-	if !strings.Contains(string(logFileContent), "puppy") {
-		t.Fatalf("%s does not contain puppy", string(logFileContent))
-	}
+	msg = `"level":"info","msg":"puppy"`
+	logToLogWriter(t, l, msg)
+	finish(t, l)
+	check(t, l, msg, msgErr)
 }
 
 func TestLogForwardingStopsAfterClosingTheWriter(t *testing.T) {
-	logW, logFile, doneForwarding := runLogForwarding(t)
-	defer os.Remove(logFile)
+	l := runLogForwarding(t)
 
-	logToLogWriter(t, logW, `{"level": "info","msg":"sync"}`)
+	msg := `"level":"info","msg":"sync"`
+	logToLogWriter(t, l, msg)
 
-	logFileContent := waitForLogContent(t, logFile)
-	if !strings.Contains(string(logFileContent), "sync") {
-		t.Fatalf("%q does not contain sync message", string(logFileContent))
-	}
-
-	logW.Close()
+	// Do not use finish() here as we check done pipe ourselves.
+	l.w.Close()
 	select {
-	case <-doneForwarding:
+	case <-l.done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("log forwarding did not stop after closing the pipe")
 	}
+
+	check(t, l, msg, msgErr)
 }
 
-func logToLogWriter(t *testing.T, logW *os.File, message string) {
-	_, err := logW.Write([]byte(message + "\n"))
+func logToLogWriter(t *testing.T, l *log, message string) {
+	t.Helper()
+	_, err := l.w.Write([]byte("{" + message + "}\n"))
 	if err != nil {
 		t.Fatalf("failed to write %q to log writer: %v", message, err)
 	}
 }
 
-func runLogForwarding(t *testing.T) (*os.File, string, chan struct{}) {
+type log struct {
+	w    io.WriteCloser
+	file *os.File
+	done chan error
+}
+
+func runLogForwarding(t *testing.T) *log {
+	t.Helper()
 	logR, logW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		logR.Close()
+		logW.Close()
+	})
 
-	tempFile, err := ioutil.TempFile("", "")
+	tempFile, err := os.CreateTemp("", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	logFile := tempFile.Name()
+	t.Cleanup(func() {
+		tempFile.Close()
+		os.Remove(tempFile.Name())
+	})
 
-	logConfig := Config{LogLevel: logrus.InfoLevel, LogFormat: "json", LogFilePath: logFile}
-	return logW, logFile, startLogForwarding(t, logConfig, logR)
+	logrus.SetOutput(tempFile)
+	logrus.SetFormatter(&logrus.JSONFormatter{})
+	doneForwarding := ForwardLogs(logR)
+
+	return &log{w: logW, done: doneForwarding, file: tempFile}
 }
 
-func startLogForwarding(t *testing.T, logConfig Config, logR *os.File) chan struct{} {
-	loggingConfigured = false
-	if err := ConfigureLogging(logConfig); err != nil {
-		t.Fatal(err)
+func finish(t *testing.T, l *log) {
+	t.Helper()
+	l.w.Close()
+	if err := <-l.done; err != nil {
+		t.Fatalf("ForwardLogs: %v", err)
 	}
-	doneForwarding := make(chan struct{})
-	go func() {
-		ForwardLogs(logR)
-		close(doneForwarding)
-	}()
-	return doneForwarding
 }
 
-func waitForLogContent(t *testing.T, logFile string) string {
-	startTime := time.Now()
+func truncateLogFile(t *testing.T, file *os.File) {
+	t.Helper()
 
-	for {
-		if time.Now().After(startTime.Add(10 * time.Second)) {
-			t.Fatal(errors.New("No content in log file after 10 seconds"))
-			break
-		}
-
-		fileContent, err := ioutil.ReadFile(logFile)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(fileContent) == 0 {
-			continue
-		}
-		return string(fileContent)
-	}
-
-	return ""
-}
-
-func truncateLogFile(t *testing.T, logFile string) {
-	file, err := os.OpenFile(logFile, os.O_RDWR, 0666)
-	if err != nil {
-		t.Fatalf("failed to open log file: %v", err)
-		return
-	}
-	defer file.Close()
-
-	err = file.Truncate(0)
+	err := file.Truncate(0)
 	if err != nil {
 		t.Fatalf("failed to truncate log file: %v", err)
 	}
+}
+
+// check checks that the file contains txt and does not contain notxt.
+func check(t *testing.T, l *log, txt, notxt string) {
+	t.Helper()
+	contents, err := os.ReadFile(l.file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if txt != "" && !bytes.Contains(contents, []byte(txt)) {
+		t.Fatalf("%s does not contain %s", contents, txt)
+	}
+	if notxt != "" && bytes.Contains(contents, []byte(notxt)) {
+		t.Fatalf("%s does contain %s", contents, notxt)
+	}
+}
+
+// checkWait is like check, but if the file is empty,
+// it waits until it's not.
+func checkWait(t *testing.T, l *log, txt string, notxt string) {
+	t.Helper()
+	const (
+		delay = 100 * time.Millisecond
+		iter  = 3
+	)
+	for i := 0; ; i++ {
+		st, err := l.file.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Size() > 0 {
+			break
+		}
+		if i == iter {
+			t.Fatalf("waited %s for file %s to be non-empty but it still is", iter*delay, l.file.Name())
+		}
+		time.Sleep(delay)
+	}
+
+	check(t, l, txt, notxt)
 }

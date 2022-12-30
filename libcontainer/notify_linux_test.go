@@ -1,11 +1,8 @@
-// +build linux
-
 package libcontainer
 
 import (
 	"encoding/binary"
 	"fmt"
-	"io/ioutil"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,30 +11,24 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type notifyFunc func(paths map[string]string) (<-chan struct{}, error)
+type notifyFunc func(path string) (<-chan struct{}, error)
 
 func testMemoryNotification(t *testing.T, evName string, notify notifyFunc, targ string) {
-	memoryPath, err := ioutil.TempDir("", "testmemnotification-"+evName)
-	if err != nil {
-		t.Fatal(err)
-	}
+	memoryPath := t.TempDir()
 	evFile := filepath.Join(memoryPath, evName)
 	eventPath := filepath.Join(memoryPath, "cgroup.event_control")
-	if err := ioutil.WriteFile(evFile, []byte{}, 0700); err != nil {
+	if err := os.WriteFile(evFile, []byte{}, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := ioutil.WriteFile(eventPath, []byte{}, 0700); err != nil {
+	if err := os.WriteFile(eventPath, []byte{}, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	paths := map[string]string{
-		"memory": memoryPath,
-	}
-	ch, err := notify(paths)
+	ch, err := notify(memoryPath)
 	if err != nil {
 		t.Fatal("expected no error, got:", err)
 	}
 
-	data, err := ioutil.ReadFile(eventPath)
+	data, err := os.ReadFile(eventPath)
 	if err != nil {
 		t.Fatal("couldn't read event control file:", err)
 	}
@@ -102,8 +93,8 @@ func testMemoryNotification(t *testing.T, evName string, notify notifyFunc, targ
 }
 
 func TestNotifyOnOOM(t *testing.T) {
-	f := func(paths map[string]string) (<-chan struct{}, error) {
-		return notifyOnOOM(paths)
+	f := func(path string) (<-chan struct{}, error) {
+		return notifyOnOOM(path)
 	}
 
 	testMemoryNotification(t, "memory.oom_control", f, "")
@@ -117,8 +108,8 @@ func TestNotifyMemoryPressure(t *testing.T) {
 	}
 
 	for level, arg := range tests {
-		f := func(paths map[string]string) (<-chan struct{}, error) {
-			return notifyMemoryPressure(paths, level)
+		f := func(path string) (<-chan struct{}, error) {
+			return notifyMemoryPressure(path, level)
 		}
 
 		testMemoryNotification(t, "memory.pressure_level", f, arg)
