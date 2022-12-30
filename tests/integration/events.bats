@@ -3,107 +3,98 @@
 load helpers
 
 function setup() {
-  teardown_busybox
-  setup_busybox
+	setup_busybox
 }
 
 function teardown() {
-  teardown_busybox
+	teardown_bundle
 }
 
 @test "events --stats" {
-  # XXX: currently cgroups require root containers.
-  requires root
+	# XXX: currently cgroups require root containers.
+	requires root
+	init_cgroup_paths
 
-  # run busybox detached
-  runc run -d --console-socket $CONSOLE_SOCKET test_busybox
-  [ "$status" -eq 0 ]
+	# run busybox detached
+	runc run -d --console-socket "$CONSOLE_SOCKET" test_busybox
+	[ "$status" -eq 0 ]
 
-  # generate stats
-  runc events --stats test_busybox
-  [ "$status" -eq 0 ]
-  [[ "${lines[0]}" == [\{]"\"type\""[:]"\"stats\""[,]"\"id\""[:]"\"test_busybox\""[,]* ]]
-  [[ "${lines[0]}" == *"data"* ]]
+	# generate stats
+	runc events --stats test_busybox
+	[ "$status" -eq 0 ]
+	[[ "${lines[0]}" == [\{]"\"type\""[:]"\"stats\""[,]"\"id\""[:]"\"test_busybox\""[,]* ]]
+	[[ "${lines[0]}" == *"data"* ]]
 }
 
-@test "events --interval default " {
-  # XXX: currently cgroups require root containers.
-  requires root
+function test_events() {
+	# XXX: currently cgroups require root containers.
+	requires root
+	init_cgroup_paths
 
-  # run busybox detached
-  runc run -d --console-socket $CONSOLE_SOCKET test_busybox
-  [ "$status" -eq 0 ]
+	local status interval retry_every=1
+	if [ $# -eq 2 ]; then
+		interval="$1"
+		retry_every="$2"
+	fi
 
-  # spawn two sub processes (shells)
-  # the first sub process is an event logger that sends stats events to events.log
-  # the second sub process waits for an event that includes test_busybox then
-  # kills the test_busybox container which causes the event logger to exit
-  (__runc events test_busybox > events.log) &
-  (
-    retry 10 1 eval "grep -q 'test_busybox' events.log"
-    teardown_running_container test_busybox
-  ) &
-  wait # wait for the above sub shells to finish
+	runc run -d --console-socket "$CONSOLE_SOCKET" test_busybox
+	[ "$status" -eq 0 ]
 
-  [ -e events.log ]
+	# Spawn two subshels:
+	# 1. Event logger that sends stats events to events.log.
+	(__runc events ${interval:+ --interval "$interval"} test_busybox >events.log) &
+	# 2. Waits for an event that includes test_busybox then kills the
+	#    test_busybox container which causes the event logger to exit.
+	(
+		retry 10 "$retry_every" grep -q test_busybox events.log
+		__runc delete -f test_busybox
+	) &
+	wait # for both subshells to finish
 
-  run cat events.log
-  [ "$status" -eq 0 ]
-  [[ "${lines[0]}" == [\{]"\"type\""[:]"\"stats\""[,]"\"id\""[:]"\"test_busybox\""[,]* ]]
-  [[ "${lines[0]}" == *"data"* ]]
+	[ -e events.log ]
+
+	output=$(head -1 events.log)
+	[[ "$output" == [\{]"\"type\""[:]"\"stats\""[,]"\"id\""[:]"\"test_busybox\""[,]* ]]
+	[[ "$output" == *"data"* ]]
 }
 
-@test "events --interval 1s " {
-  # XXX: currently cgroups require root containers.
-  requires root
-
-  # run busybox detached
-  runc run -d --console-socket $CONSOLE_SOCKET test_busybox
-  [ "$status" -eq 0 ]
-
-  # spawn two sub processes (shells)
-  # the first sub process is an event logger that sends stats events to events.log once a second
-  # the second sub process tries 3 times for an event that incudes test_busybox
-  # pausing 1s between each attempt then kills the test_busybox container which
-  # causes the event logger to exit
-  (__runc events --interval 1s test_busybox > events.log) &
-  (
-    retry 3 1 eval "grep -q 'test_busybox' events.log"
-    teardown_running_container test_busybox
-  ) &
-  wait # wait for the above sub shells to finish
-
-  [ -e events.log ]
-
-  run eval "grep -q 'test_busybox' events.log"
-  [ "$status" -eq 0 ]
+@test "events --interval default" {
+	test_events
 }
 
-@test "events --interval 100ms " {
-  # XXX: currently cgroups require root containers.
-  requires root
+@test "events --interval 1s" {
+	test_events 1s 1
+}
 
-  # run busybox detached
-  runc run -d --console-socket $CONSOLE_SOCKET test_busybox
-  [ "$status" -eq 0 ]
+@test "events --interval 100ms" {
+	test_events 100ms 0.1
+}
 
-  #prove there is no carry over of events.log from a prior test
-  [ ! -e events.log ]
+@test "events oom" {
+	# XXX: currently cgroups require root containers.
+	requires root cgroups_swap
+	init_cgroup_paths
 
-  # spawn two sub processes (shells)
-  # the first sub process is an event logger that sends stats events to events.log once every 100ms
-  # the second sub process tries 3 times for an event that incudes test_busybox
-  # pausing 100s between each attempt then kills the test_busybox container which
-  # causes the event logger to exit
-  (__runc events --interval 100ms test_busybox > events.log) &
-  (
-    retry 3 0.100 eval "grep -q 'test_busybox' events.log"
-    teardown_running_container test_busybox
-  ) &
-  wait # wait for the above sub shells to finish
+	# we need the container to hit OOM, so disable swap
+	update_config '(.. | select(.resources? != null)) .resources.memory |= {"limit": 33554432, "swap": 33554432}'
 
-  [ -e events.log ]
+	# run busybox detached
+	runc run -d --console-socket "$CONSOLE_SOCKET" test_busybox
+	[ "$status" -eq 0 ]
 
-  run eval "grep -q 'test_busybox' events.log"
-  [ "$status" -eq 0 ]
+	# spawn two sub processes (shells)
+	# the first sub process is an event logger that sends stats events to events.log
+	# the second sub process exec a memory hog process to cause a oom condition
+	# and waits for an oom event
+	(__runc events test_busybox >events.log) &
+	(
+		retry 10 1 grep -q test_busybox events.log
+		# shellcheck disable=SC2016
+		__runc exec -d test_busybox sh -c 'test=$(dd if=/dev/urandom ibs=5120k)'
+		retry 10 1 grep -q oom events.log
+		__runc delete -f test_busybox
+	) &
+	wait # wait for the above sub shells to finish
+
+	grep -q '{"type":"oom","id":"test_busybox"}' events.log
 }
