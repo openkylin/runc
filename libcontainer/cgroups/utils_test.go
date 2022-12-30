@@ -1,14 +1,13 @@
-// +build linux
-
 package cgroups
 
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/moby/sys/mountinfo"
 )
 
 const fedoraMountinfo = `15 35 0:3 / /proc rw,nosuid,nodev,noexec,relatime shared:5 - proc proc rw
@@ -180,8 +179,11 @@ const cgroup2Mountinfo = `18 64 0:18 / /sys rw,nosuid,nodev,noexec,relatime shar
 
 func TestGetCgroupMounts(t *testing.T) {
 	type testData struct {
-		mountInfo  string
-		root       string
+		mountInfo string
+		root      string
+		// all is the total number of records expected with all=true,
+		// or 0 for no extra records expected (most cases).
+		all        int
 		subsystems map[string]bool
 	}
 	testTable := []testData{
@@ -189,51 +191,64 @@ func TestGetCgroupMounts(t *testing.T) {
 			mountInfo: fedoraMountinfo,
 			root:      "/",
 			subsystems: map[string]bool{
-				"cpuset":     false,
-				"cpu":        false,
-				"cpuacct":    false,
-				"memory":     false,
-				"devices":    false,
-				"freezer":    false,
-				"net_cls":    false,
-				"blkio":      false,
-				"perf_event": false,
-				"hugetlb":    false,
+				"name=systemd": false,
+				"cpuset":       false,
+				"cpu":          false,
+				"cpuacct":      false,
+				"memory":       false,
+				"devices":      false,
+				"freezer":      false,
+				"net_cls":      false,
+				"blkio":        false,
+				"perf_event":   false,
+				"hugetlb":      false,
 			},
 		},
 		{
 			mountInfo: systemdMountinfo,
 			root:      "/system.slice/docker-dc4eaa1a34ec4d593bc0125d31eea823a1d76ae483aeb1409cca80304e34da2e.scope",
 			subsystems: map[string]bool{
-				"cpuset":     false,
-				"cpu":        false,
-				"cpuacct":    false,
-				"memory":     false,
-				"devices":    false,
-				"freezer":    false,
-				"net_cls":    false,
-				"blkio":      false,
-				"perf_event": false,
+				"name=systemd": false,
+				"cpuset":       false,
+				"cpu":          false,
+				"cpuacct":      false,
+				"memory":       false,
+				"devices":      false,
+				"freezer":      false,
+				"net_cls":      false,
+				"net_prio":     false,
+				"blkio":        false,
+				"perf_event":   false,
 			},
 		},
 		{
 			mountInfo: bedrockMountinfo,
 			root:      "/",
+			all:       50,
 			subsystems: map[string]bool{
-				"cpuset":     false,
-				"cpu":        false,
-				"cpuacct":    false,
-				"memory":     false,
-				"devices":    false,
-				"freezer":    false,
-				"net_cls":    false,
-				"blkio":      false,
-				"perf_event": false,
+				"name=systemd": false,
+				"cpuset":       false,
+				"cpu":          false,
+				"cpuacct":      false,
+				"memory":       false,
+				"devices":      false,
+				"freezer":      false,
+				"net_cls":      false,
+				"net_prio":     false,
+				"blkio":        false,
+				"perf_event":   false,
+				"pids":         false,
 			},
 		},
 	}
 	for _, td := range testTable {
-		mi := bytes.NewBufferString(td.mountInfo)
+		mi, err := mountinfo.GetMountsFromReader(
+			bytes.NewBufferString(td.mountInfo),
+			mountinfo.FSTypeFilter("cgroup"),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
 		cgMounts, err := getCgroupMountsHelper(td.subsystems, mi, false)
 		if err != nil {
 			t.Fatal(err)
@@ -245,6 +260,7 @@ func TestGetCgroupMounts(t *testing.T) {
 			}
 		}
 		for ss := range td.subsystems {
+			ss = strings.TrimPrefix(ss, CgroupNamePrefix)
 			m, ok := cgMap[ss]
 			if !ok {
 				t.Fatalf("%s not found", ss)
@@ -266,6 +282,28 @@ func TestGetCgroupMounts(t *testing.T) {
 				t.Fatalf("subsystem %s not found in Subsystems field %v", ss, m.Subsystems)
 			}
 		}
+		// Test the all=true case.
+
+		// Reset the test input.
+		for k := range td.subsystems {
+			td.subsystems[k] = false
+		}
+		cgMountsAll, err := getCgroupMountsHelper(td.subsystems, mi, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if td.all == 0 {
+			// Results with and without "all" should be the same.
+			if len(cgMounts) != len(cgMountsAll) || !reflect.DeepEqual(cgMounts, cgMountsAll) {
+				t.Errorf("expected same results, got (all=false) %v, (all=true) %v", cgMounts, cgMountsAll)
+			}
+		} else {
+			// Make sure we got all records.
+			if len(cgMountsAll) != td.all {
+				t.Errorf("expected %d records, got %d (%+v)", td.all, len(cgMountsAll), cgMountsAll)
+			}
+		}
+
 	}
 }
 
@@ -282,11 +320,15 @@ func BenchmarkGetCgroupMounts(b *testing.B) {
 		"perf_event": false,
 		"hugetlb":    false,
 	}
+	mi, err := mountinfo.GetMountsFromReader(
+		bytes.NewBufferString(fedoraMountinfo),
+		mountinfo.FSTypeFilter("cgroup"),
+	)
+	if err != nil {
+		b.Fatal(err)
+	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		b.StopTimer()
-		mi := bytes.NewBufferString(fedoraMountinfo)
-		b.StartTimer()
 		if _, err := getCgroupMountsHelper(subsystems, mi, false); err != nil {
 			b.Fatal(err)
 		}
@@ -327,7 +369,7 @@ func TestParseCgroupString(t *testing.T) {
 		},
 		{
 			input:         `malformed input`,
-			expectedError: fmt.Errorf(`invalid cgroup entry: must contain at least two colons: malformed input`),
+			expectedError: errors.New(`invalid cgroup entry: must contain at least two colons: malformed input`),
 		},
 	}
 
@@ -343,7 +385,6 @@ func TestParseCgroupString(t *testing.T) {
 			}
 		}
 	}
-
 }
 
 func TestIgnoreCgroup2Mount(t *testing.T) {
@@ -361,7 +402,13 @@ func TestIgnoreCgroup2Mount(t *testing.T) {
 		"name=systemd": false,
 	}
 
-	mi := bytes.NewBufferString(cgroup2Mountinfo)
+	mi, err := mountinfo.GetMountsFromReader(
+		bytes.NewBufferString(cgroup2Mountinfo),
+		mountinfo.FSTypeFilter("cgroup"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cgMounts, err := getCgroupMountsHelper(subsystems, mi, false)
 	if err != nil {
 		t.Fatal(err)
@@ -373,40 +420,9 @@ func TestIgnoreCgroup2Mount(t *testing.T) {
 	}
 }
 
-func TestGetClosestMountpointAncestor(t *testing.T) {
-	fakeMountInfo := ` 18 24 0:17 / /sys rw,nosuid,nodev,noexec,relatime - sysfs sysfs rw
-100 99 1:31 / /foo/bar rw,relatime - fake fake rw,fake
-100 99 1:31 / /foo/bar/baz2 rw,relatime - fake fake rw,fake
-100 99 1:31 / /foo/bar/baz rw,relatime - fake fake rw,fake
-100 99 1:31 / /foo/bar/bazza rw,relatime - fake fake rw,fake
-100 99 1:31 / /foo/bar/baz3 rw,relatime - fake fake rw,fake
-100 99 1:31 / /foo rw,relatime - fake fake rw,fake
-100 99 1:31 / /unrelated rw,relatime - fake fake rw,fake
-100 99 1:31 / / rw,relatime - fake fake rw,fake
-`
-	testCases := []struct {
-		input  string
-		output string
-	}{
-		{input: "/foo/bar/baz/a/b/c", output: "/foo/bar/baz"},
-		{input: "/foo/bar/baz", output: "/foo/bar/baz"},
-		{input: "/foo/bar/bazza", output: "/foo/bar/bazza"},
-		{input: "/a/b/c/d", output: "/"},
-	}
-
-	for _, c := range testCases {
-		mountpoint := GetClosestMountpointAncestor(c.input, fakeMountInfo)
-		if mountpoint != c.output {
-			t.Errorf("expected %s, got %s", c.output, mountpoint)
-		}
-	}
-}
-
 func TestFindCgroupMountpointAndRoot(t *testing.T) {
-	fakeMountInfo := `
-35 27 0:29 / /foo rw,nosuid,nodev,noexec,relatime shared:18 - cgroup cgroup rw,devices
-35 27 0:29 / /sys/fs/cgroup/devices rw,nosuid,nodev,noexec,relatime shared:18 - cgroup cgroup rw,devices
-`
+	fakeMountInfo := `35 27 0:29 / /foo rw,nosuid,nodev,noexec,relatime shared:18 - cgroup cgroup rw,devices
+35 27 0:29 / /sys/fs/cgroup/devices rw,nosuid,nodev,noexec,relatime shared:18 - cgroup cgroup rw,devices`
 	testCases := []struct {
 		cgroupPath string
 		output     string
@@ -415,45 +431,218 @@ func TestFindCgroupMountpointAndRoot(t *testing.T) {
 		{cgroupPath: "", output: "/foo"},
 	}
 
+	mi, err := mountinfo.GetMountsFromReader(
+		bytes.NewBufferString(fakeMountInfo),
+		mountinfo.FSTypeFilter("cgroup"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	for _, c := range testCases {
-		mountpoint, _, _ := findCgroupMountpointAndRootFromReader(strings.NewReader(fakeMountInfo), c.cgroupPath, "devices")
+		mountpoint, _, _ := findCgroupMountpointAndRootFromMI(mi, c.cgroupPath, "devices")
 		if mountpoint != c.output {
 			t.Errorf("expected %s, got %s", c.output, mountpoint)
 		}
 	}
 }
 
-func TestGetHugePageSizeImpl(t *testing.T) {
+func BenchmarkGetHugePageSizeImpl(b *testing.B) {
+	var (
+		input  = []string{"hugepages-1048576kB", "hugepages-2048kB", "hugepages-32768kB", "hugepages-64kB"}
+		output []string
+		err    error
+	)
+	for i := 0; i < b.N; i++ {
+		output, err = getHugePageSizeFromFilenames(input)
+	}
+	if err != nil || len(output) != len(input) {
+		b.Fatal("unexpected results")
+	}
+}
 
+func TestGetHugePageSizeImpl(t *testing.T) {
 	testCases := []struct {
-		inputFiles      []string
-		outputPageSizes []string
-		err             error
+		doc    string
+		input  []string
+		output []string
+		isErr  bool
 	}{
 		{
-			inputFiles:      []string{"hugepages-1048576kB", "hugepages-2048kB", "hugepages-32768kB", "hugepages-64kB"},
-			outputPageSizes: []string{"1GB", "2MB", "32MB", "64KB"},
-			err:             nil,
+			doc:    "normal input",
+			input:  []string{"hugepages-1048576kB", "hugepages-2048kB", "hugepages-32768kB", "hugepages-64kB"},
+			output: []string{"1GB", "2MB", "32MB", "64KB"},
 		},
 		{
-			inputFiles:      []string{},
-			outputPageSizes: []string{},
-			err:             nil,
+			doc:    "empty input",
+			input:  []string{},
+			output: []string{},
 		},
 		{
-			inputFiles:      []string{"hugepages-a"},
-			outputPageSizes: []string{},
-			err:             errors.New("invalid size: 'a'"),
+			doc:   "not a number",
+			input: []string{"hugepages-akB"},
+			isErr: true,
+		},
+		{
+			doc:   "no prefix (silently skipped)",
+			input: []string{"1024kB"},
+		},
+		{
+			doc:   "invalid prefix (silently skipped)",
+			input: []string{"whatever-1024kB"},
+		},
+		{
+			doc:   "invalid suffix",
+			input: []string{"hugepages-1024gB"},
+			isErr: true,
+		},
+		{
+			doc:   "no suffix",
+			input: []string{"hugepages-1024"},
+			isErr: true,
+		},
+		{
+			doc:    "mixed valid and invalid entries",
+			input:  []string{"hugepages-4194304kB", "hugepages-2048kB", "hugepages-akB", "hugepages-64kB"},
+			output: []string{"4GB", "2MB", "64KB"},
+			isErr:  true,
+		},
+		{
+			doc:    "more mixed valid and invalid entries",
+			input:  []string{"hugepages-2048kB", "hugepages-kB", "hugepages-64kB"},
+			output: []string{"2MB", "64KB"},
+			isErr:  true,
 		},
 	}
 
 	for _, c := range testCases {
-		pageSizes, err := getHugePageSizeFromFilenames(c.inputFiles)
-		if len(pageSizes) != 0 && len(c.outputPageSizes) != 0 && !reflect.DeepEqual(pageSizes, c.outputPageSizes) {
-			t.Errorf("expected %s, got %s", c.outputPageSizes, pageSizes)
+		c := c
+		t.Run(c.doc, func(t *testing.T) {
+			output, err := getHugePageSizeFromFilenames(c.input)
+			t.Log("input:", c.input, "; output:", output, "; err:", err)
+			if err != nil {
+				if !c.isErr {
+					t.Errorf("input %v, expected nil, got error: %v", c.input, err)
+				}
+				// no more checks
+				return
+			}
+			if c.isErr {
+				t.Errorf("input %v, expected error, got error: nil, output: %v", c.input, output)
+			}
+			// check output
+			if len(output) != len(c.output) || (len(output) > 0 && !reflect.DeepEqual(output, c.output)) {
+				t.Errorf("input %v, expected %v, got %v", c.input, c.output, output)
+			}
+		})
+	}
+}
+
+func TestConvertCPUSharesToCgroupV2Value(t *testing.T) {
+	cases := map[uint64]uint64{
+		0:      0,
+		2:      1,
+		262144: 10000,
+	}
+	for i, expected := range cases {
+		got := ConvertCPUSharesToCgroupV2Value(i)
+		if got != expected {
+			t.Errorf("expected ConvertCPUSharesToCgroupV2Value(%d) to be %d, got %d", i, expected, got)
 		}
-		if err != nil && err.Error() != c.err.Error() {
-			t.Errorf("expected error %s, got %s", c.err, err)
+	}
+}
+
+func TestConvertMemorySwapToCgroupV2Value(t *testing.T) {
+	cases := []struct {
+		memswap, memory int64
+		expected        int64
+		expErr          bool
+	}{
+		{
+			memswap:  0,
+			memory:   0,
+			expected: 0,
+		},
+		{
+			memswap:  -1,
+			memory:   0,
+			expected: -1,
+		},
+		{
+			memswap:  -1,
+			memory:   -1,
+			expected: -1,
+		},
+		{
+			memswap: -2,
+			memory:  0,
+			expErr:  true,
+		},
+		{
+			memswap:  -1,
+			memory:   1000,
+			expected: -1,
+		},
+		{
+			memswap:  1000,
+			memory:   1000,
+			expected: 0,
+		},
+		{
+			memswap:  500,
+			memory:   200,
+			expected: 300,
+		},
+		{
+			memswap: 300,
+			memory:  400,
+			expErr:  true,
+		},
+		{
+			memswap: 300,
+			memory:  0,
+			expErr:  true,
+		},
+		{
+			memswap: 300,
+			memory:  -300,
+			expErr:  true,
+		},
+		{
+			memswap: 300,
+			memory:  -1,
+			expErr:  true,
+		},
+	}
+
+	for _, c := range cases {
+		swap, err := ConvertMemorySwapToCgroupV2Value(c.memswap, c.memory)
+		if c.expErr {
+			if err == nil {
+				t.Errorf("memswap: %d, memory %d, expected error, got %d, nil", c.memswap, c.memory, swap)
+			}
+			// no more checks
+			continue
+		}
+		if err != nil {
+			t.Errorf("memswap: %d, memory %d, expected success, got error %s", c.memswap, c.memory, err)
+		}
+		if swap != c.expected {
+			t.Errorf("memswap: %d, memory %d, expected %d, got %d", c.memswap, c.memory, c.expected, swap)
+		}
+	}
+}
+
+func TestConvertBlkIOToIOWeightValue(t *testing.T) {
+	cases := map[uint16]uint64{
+		0:    0,
+		10:   1,
+		1000: 10000,
+	}
+	for i, expected := range cases {
+		got := ConvertBlkIOToIOWeightValue(i)
+		if got != expected {
+			t.Errorf("expected ConvertBlkIOToIOWeightValue(%d) to be %d, got %d", i, expected, got)
 		}
 	}
 }
