@@ -3,94 +3,38 @@
 load helpers
 
 function setup() {
-  # initial cleanup in case a prior test exited and did not cleanup
-  cd "$INTEGRATION_ROOT"
-  run rm -f -r "$HELLO_BUNDLE"
-
-  # setup hello-world for spec generation testing
-  run mkdir "$HELLO_BUNDLE"
-  run mkdir "$HELLO_BUNDLE"/rootfs
-  run tar -C "$HELLO_BUNDLE"/rootfs -xf "$HELLO_IMAGE"
+	setup_hello
 }
 
 function teardown() {
-  cd "$INTEGRATION_ROOT"
-  run rm -f -r "$HELLO_BUNDLE"
+	teardown_bundle
 }
 
 @test "spec generation cwd" {
-  cd "$HELLO_BUNDLE"
-  # note this test runs from the bundle not the integration root
-
-  # test that config.json does not exist after the above partial setup
-  [ ! -e config.json ]
-
-  # test generation of spec does not return an error
-  runc_spec
-  [ "$status" -eq 0 ]
-
-  # test generation of spec created our config.json (spec)
-  [ -e config.json ]
-
-  # test existence of required args parameter in the generated config.json
-  run bash -c "grep -A2 'args' config.json | grep 'sh'"
-  [[ "${output}" == *"sh"* ]]
-
-  # change the default args parameter from sh to hello
-  sed -i 's;"sh";"/hello";' config.json
-
-  # ensure the generated spec works by running hello-world
-  runc run test_hello
-  [ "$status" -eq 0 ]
+	runc run test_hello
+	[ "$status" -eq 0 ]
 }
 
 @test "spec generation --bundle" {
-  # note this test runs from the integration root not the bundle
-
-  # test that config.json does not exist after the above partial setup
-  [ ! -e "$HELLO_BUNDLE"/config.json ]
-
-  # test generation of spec does not return an error
-  runc_spec "$HELLO_BUNDLE"
-  [ "$status" -eq 0 ]
-
-  # test generation of spec created our config.json (spec)
-  [ -e "$HELLO_BUNDLE"/config.json ]
-
-  # change the default args parameter from sh to hello
-  sed -i 's;"sh";"/hello";' "$HELLO_BUNDLE"/config.json
-
-  # ensure the generated spec works by running hello-world
-  runc run --bundle "$HELLO_BUNDLE" test_hello
-  [ "$status" -eq 0 ]
+	runc run --bundle "$(pwd)" test_hello
+	[ "$status" -eq 0 ]
 }
 
 @test "spec validator" {
-  TESTDIR=$(pwd)
-  cd "$HELLO_BUNDLE"
+	requires rootless_no_features
 
-  run git clone https://github.com/opencontainers/runtime-spec.git src/runtime-spec
-  [ "$status" -eq 0 ]
+	SPEC_VERSION=$(awk '$1 == "github.com/opencontainers/runtime-spec" {print $2}' "$BATS_TEST_DIRNAME"/../../go.mod)
+	# Will look like this when not pinned to specific tag: "v0.0.0-20190207185410-29686dbc5559", otherwise "v1.0.0"
+	SPEC_COMMIT=$(cut -d "-" -f 3 <<<"$SPEC_VERSION")
+	SPEC_REF=$([[ -z "$SPEC_COMMIT" ]] && echo "$SPEC_VERSION" || echo "$SPEC_COMMIT")
 
-  SPEC_COMMIT=$(grep '^github.com/opencontainers/runtime-spec' ${TESTDIR}/../../vendor.conf | tr -s ' ' | cut -d ' ' -f 2)
-  run git -C src/runtime-spec reset --hard "${SPEC_COMMIT}"
+	git clone https://github.com/opencontainers/runtime-spec.git
+	(cd runtime-spec && git reset --hard "$SPEC_REF")
+	SCHEMA='runtime-spec/schema/config-schema.json'
+	[ -e "$SCHEMA" ]
 
-  [ "$status" -eq 0 ]
-  [ -e src/runtime-spec/schema/config-schema.json ]
+	GO111MODULE=auto go get github.com/xeipuuv/gojsonschema
+	GO111MODULE=auto go build runtime-spec/schema/validate.go
 
-  run bash -c "GOPATH='$GOPATH' go get github.com/xeipuuv/gojsonschema"
-  [ "$status" -eq 0 ]
-
-  run git -C "${GOPATH}/src/github.com/xeipuuv/gojsonschema" reset --hard 6637feb73ee44cd4640bb3def285c29774234c7f
-  [ "$status" -eq 0 ]
-
-  GOPATH="$GOPATH" go build src/runtime-spec/schema/validate.go
-  [ -e ./validate ]
-
-  runc spec
-  [ -e config.json ]
-
-  run ./validate src/runtime-spec/schema/config-schema.json config.json
-  [ "$status" -eq 0 ]
-  [[ "${lines[0]}" == *"The document is valid"* ]]
+	./validate "$SCHEMA" config.json
 }
