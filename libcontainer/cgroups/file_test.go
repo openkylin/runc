@@ -41,6 +41,8 @@ func TestWriteCgroupFileHandlesInterrupt(t *testing.T) {
 }
 
 func TestOpenat2(t *testing.T) {
+	t.Skip("need to mount cgroupfs")
+
 	if !IsCgroup2UnifiedMode() {
 		// The reason is many test cases below test opening files from
 		// the top-level directory, where cgroup v1 has no files.
